@@ -1,22 +1,19 @@
-"""Typer CLI. `init` and `ticket *` are fully wired to LocalTicketSource;
-`run`/`watch`/`approve`/`reject`/`cleanup` exist as a skeleton (so the full
-command surface is visible in --help) but are stubs until their respective
-build phase lands.
+"""Typer CLI. `init`, `ticket *`, `run`, and `cleanup` are fully wired;
+`watch` remains a stub until Phase 5. There is no `approve`/`reject` --
+runs are fully autonomous, with no plan phase or human checkpoint.
 """
 
 from __future__ import annotations
 
 import subprocess
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 import typer
 
-from . import detection
-from .audit import AuditLog
+from . import detection, git_utils
 from .config import ConfigError, Settings, load_settings
-from .lifecycle import LifecycleError, RunStatus, TicketRunner, find_latest_run_state, save_run_state
+from .lifecycle import LifecycleError, TicketRunner, find_all_run_states
 from .ticket_sources.base import TicketNotFoundError
 from .ticket_sources.local import LocalTicketSource
 
@@ -262,8 +259,9 @@ def run(
 ) -> None:
     """Process ready tickets one at a time, then exit.
 
-    Through the plan phase + approval gate (steps 1-5) only, for now — the
-    implement/validate/commit/report steps arrive in Phase 4.
+    Each ticket runs the full lifecycle end to end, fully autonomously:
+    route, detect, worktree, baseline, implement (with retries), DiffGuard,
+    commit, publish, report.
     """
     if not once:
         _not_yet("run (without --once)", "Phase 5 (`watch`)")
@@ -287,7 +285,7 @@ def run(
             failures += 1
             typer.secho(f"  failed: {exc}", fg=typer.colors.RED)
             continue
-        typer.secho(f"  {state.status.value} — plan at {state.plan_path}", fg=typer.colors.GREEN)
+        typer.secho(f"  {state.status.value} — report at {state.run_dir / 'report.md'}", fg=typer.colors.GREEN)
 
     if failures:
         raise typer.Exit(code=1)
@@ -300,65 +298,35 @@ def watch() -> None:
 
 
 @app.command()
-def approve(key: str, config: Optional[Path] = typer.Option(None, "--config")) -> None:
-    """Approve an awaiting-approval plan.
-
-    In this phase this just records the approval — actually resuming with the
-    implement phase arrives in Phase 4.
-    """
-    settings = _load_settings_or_exit(config)
-    source = _ticket_source(settings)
-    state = find_latest_run_state(settings.paths.runs_dir, key)
-    if state is None or state.status != RunStatus.AWAITING_APPROVAL:
-        typer.secho(f"No awaiting-approval run found for {key}.", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
-
-    state.status = RunStatus.APPROVED
-    state.updated_at = datetime.now(timezone.utc)
-    save_run_state(state)
-
-    audit = AuditLog(settings.paths.audit_log, state.run_dir / "audit.jsonl", settings.redaction.patterns)
-    audit.record(state.run_id, key, "plan_approved", {}, "ok")
-
-    source.add_comment(key, f"Plan approved. Implementation will begin once Phase 4 is built (run {state.run_id}).")
-    typer.secho(f"{key}: plan approved (run {state.run_id}).", fg=typer.colors.GREEN)
-    typer.echo("Note: the implement phase isn't built yet (Phase 4) — nothing will execute from here yet.")
-
-
-@app.command()
-def reject(
+def cleanup(
     key: str,
-    reason: str = typer.Option(..., "--reason"),
     config: Optional[Path] = typer.Option(None, "--config"),
+    yes: bool = typer.Option(False, "--yes", help="Skip the confirmation prompt"),
 ) -> None:
-    """Reject an awaiting-approval plan with a reason. Leaves the worktree/branch in place."""
+    """Remove a ticket's worktree(s) only, after confirmation. Keeps the branch(es)."""
     settings = _load_settings_or_exit(config)
-    source = _ticket_source(settings)
-    state = find_latest_run_state(settings.paths.runs_dir, key)
-    if state is None or state.status != RunStatus.AWAITING_APPROVAL:
-        typer.secho(f"No awaiting-approval run found for {key}.", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+    states = find_all_run_states(settings.paths.runs_dir, key)
+    existing = [s for s in states if s.workspace_path.exists()]
+    if not existing:
+        typer.echo(f"No worktrees found for {key}.")
+        return
 
-    state.status = RunStatus.REJECTED
-    state.updated_at = datetime.now(timezone.utc)
-    save_run_state(state)
+    typer.echo(f"Found {len(existing)} worktree(s) for {key}:")
+    for state in existing:
+        typer.echo(f"  - {state.workspace_path} (branch {state.branch_name}, run {state.run_id})")
 
-    audit = AuditLog(settings.paths.audit_log, state.run_dir / "audit.jsonl", settings.redaction.patterns)
-    audit.record(state.run_id, key, "plan_rejected", {"reason": reason}, "ok")
+    if not yes:
+        confirmed = typer.confirm("Remove these worktrees? The branches will be kept.", default=False)
+        if not confirmed:
+            typer.echo("Aborted.")
+            raise typer.Exit(code=1)
 
-    source.add_comment(key, f"Plan rejected: {reason}")
-    source.transition(key, settings.statuses.rejected)
-    typer.secho(f"{key} -> {settings.statuses.rejected}", fg=typer.colors.GREEN)
-    typer.echo(
-        f"The worktree at {state.workspace_path} and branch {state.branch_name} were left in place. "
-        f"Run `orchestrator cleanup {key}` to remove the worktree, or `orchestrator ticket ready {key}` to retry."
-    )
-
-
-@app.command()
-def cleanup(key: str) -> None:
-    """Remove a ticket's worktree(s) only, after confirmation. Keeps the branch."""
-    _not_yet("cleanup", "Phase 4")
+    for state in existing:
+        try:
+            git_utils.worktree_remove(state.repo_path, state.workspace_path, force=True)
+            typer.secho(f"Removed {state.workspace_path}", fg=typer.colors.GREEN)
+        except git_utils.GitError as exc:
+            typer.secho(f"Failed to remove {state.workspace_path}: {exc}", fg=typer.colors.RED)
 
 
 if __name__ == "__main__":

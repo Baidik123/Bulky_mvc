@@ -130,37 +130,15 @@ class RedactionConfig(BaseModel):
     )
 
 
-class AgentTurnsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    plan: int = 20
-    implement: int = 40
-
-
-class AgentTimeoutConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    plan: int = 600
-    implement: int = 1800
-
-
-class AgentAllowedToolsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    plan: list[str] = Field(default_factory=lambda: ["Read", "Grep", "Glob"])
-    implement: list[str] = Field(default_factory=list)
-
-
 class AgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A list lets you invoke via an explicit interpreter + script path
     # (e.g. ["python", "claude_wrapper.py"]) instead of a single PATH-resolved name.
     executable: Union[str, list[str]] = "claude"
-    max_turns: AgentTurnsConfig = Field(default_factory=AgentTurnsConfig)
-    timeout_seconds: AgentTimeoutConfig = Field(default_factory=AgentTimeoutConfig)
-    allowed_tools: AgentAllowedToolsConfig = Field(default_factory=AgentAllowedToolsConfig)
-    require_plan_approval: bool = True
+    max_turns: int = 40
+    timeout_seconds: int = 1800
+    allowed_tools: list[str] = Field(default_factory=list)
     max_retries: int = 2
 
 

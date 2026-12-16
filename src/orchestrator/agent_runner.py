@@ -1,7 +1,8 @@
-"""Runs Claude Code headless (`claude -p`) for one phase, with the worktree
-as its working directory. Captures --output-format stream-json output into
-the run's audit folder (redacted first), and extracts the final structured
-message from the terminal "result" event.
+"""Runs Claude Code headless (`claude -p`) with the worktree as its working
+directory, implementing a ticket directly (there is no separate plan phase).
+Captures --output-format stream-json output into the run's audit folder
+(redacted first), and extracts the final structured message from the
+terminal "result" event.
 
 Fully verified 2026-12-16 against real `claude` 2.1.348, including an actual
 tool invocation (Read): -p + --output-format stream-json requires --verbose
@@ -18,7 +19,6 @@ are safely ignored by the parser.
 from __future__ import annotations
 
 import json
-from enum import Enum
 from pathlib import Path
 from typing import Optional, Union
 
@@ -26,11 +26,6 @@ from pydantic import BaseModel
 
 from . import process_utils
 from .redact import redact_text
-
-
-class AgentPhase(str, Enum):
-    PLAN = "plan"
-    IMPLEMENT = "implement"
 
 
 class AgentError(Exception):
@@ -49,9 +44,9 @@ class AgentRunner:
     def __init__(
         self,
         executable: Union[str, list[str]],
-        allowed_tools: dict[AgentPhase, list[str]],
-        max_turns: dict[AgentPhase, int],
-        timeout_seconds: dict[AgentPhase, int],
+        allowed_tools: list[str],
+        max_turns: int,
+        timeout_seconds: int,
         redaction_patterns: list[str],
     ):
         # A list lets tests (and unusual real installs) invoke via an explicit
@@ -63,11 +58,7 @@ class AgentRunner:
         self._timeout_seconds = timeout_seconds
         self._redaction_patterns = redaction_patterns
 
-    def run(self, phase: AgentPhase, prompt: str, cwd: Path, run_dir: Path) -> AgentRunResult:
-        allowed_tools = self._allowed_tools[phase]
-        max_turns = self._max_turns[phase]
-        timeout = self._timeout_seconds[phase]
-
+    def run(self, prompt: str, cwd: Path, run_dir: Path, attempt: int = 1) -> AgentRunResult:
         args = [
             *self._executable_tokens,
             "-p",
@@ -76,14 +67,14 @@ class AgentRunner:
             "stream-json",
             "--verbose",  # required by the real CLI whenever -p is combined with --output-format stream-json
             "--max-turns",
-            str(max_turns),
+            str(self._max_turns),
             "--allowedTools",
-            ",".join(allowed_tools),
+            ",".join(self._allowed_tools),
         ]
 
-        process_result = process_utils.run_with_timeout(args, cwd=cwd, timeout=timeout, shell=False)
+        process_result = process_utils.run_with_timeout(args, cwd=cwd, timeout=self._timeout_seconds, shell=False)
 
-        stream_log_path = run_dir / f"{phase.value}.stream.jsonl"
+        stream_log_path = run_dir / f"implement_attempt{attempt}.stream.jsonl"
         stream_log_path.parent.mkdir(parents=True, exist_ok=True)
         redacted_lines = [redact_text(line, self._redaction_patterns) for line in process_result.stdout.splitlines()]
         stream_log_path.write_text(
@@ -91,17 +82,17 @@ class AgentRunner:
         )
 
         if process_result.timed_out:
-            raise AgentError(f"{phase.value} phase exceeded timeout of {timeout}s")
+            raise AgentError(f"attempt {attempt} exceeded timeout of {self._timeout_seconds}s")
         if process_result.exit_code != 0:
             raise AgentError(
-                f"{phase.value} phase exited with code {process_result.exit_code}. "
+                f"attempt {attempt} exited with code {process_result.exit_code}. "
                 f"See {stream_log_path} for the transcript."
             )
 
         final_message, turns_used = _parse_stream_json(process_result.stdout)
         if not final_message:
             raise AgentError(
-                f"{phase.value} phase produced no final result message. See {stream_log_path} for the transcript."
+                f"attempt {attempt} produced no final result message. See {stream_log_path} for the transcript."
             )
 
         return AgentRunResult(

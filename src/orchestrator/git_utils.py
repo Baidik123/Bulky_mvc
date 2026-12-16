@@ -105,6 +105,14 @@ def commit_all(worktree_path: Path, branch: str, message: str, author_name: str,
     return result.stdout.strip()
 
 
+def stage_all(worktree_path: Path) -> None:
+    """Stages all changes, including new (previously untracked) files. Plain
+    `git diff <ref>` never reports untracked files -- only staged/tracked
+    changes -- so callers that need to see brand-new files in a diff must
+    stage first."""
+    _run(["add", "-A"], cwd=worktree_path)
+
+
 def diff_name_status(worktree_path: Path, base_branch: str) -> list[tuple[str, str]]:
     result = _run(["diff", "--name-status", base_branch], cwd=worktree_path)
     entries = []
@@ -118,3 +126,7 @@ def diff_name_status(worktree_path: Path, base_branch: str) -> list[tuple[str, s
 
 def diff_text(worktree_path: Path, base_branch: str) -> str:
     return _run(["diff", base_branch], cwd=worktree_path).stdout
+
+
+def diff_stat(worktree_path: Path, base_branch: str) -> str:
+    return _run(["diff", "--stat", base_branch], cwd=worktree_path).stdout

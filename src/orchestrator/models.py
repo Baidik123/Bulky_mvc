@@ -26,16 +26,3 @@ class Ticket(BaseModel):
     key: str
     fields: TicketFields
     comments: list[Comment] = Field(default_factory=list)
-
-
-class PlanFile(BaseModel):
-    path: str
-    reason: str
-
-
-class Plan(BaseModel):
-    understanding: str
-    files: list[PlanFile] = Field(default_factory=list)
-    conventions: list[str] = Field(default_factory=list)
-    risks: list[str] = Field(default_factory=list)
-    validation_approach: str

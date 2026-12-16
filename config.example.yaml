@@ -96,33 +96,28 @@ redaction:
     - "(?i)token"
     - "(?i)password"
 
-# ── Agent (Claude Code headless) ────────────────────────────────────────────
+# ── Agent (Claude Code headless) ─────────────────────────────────────────────
+# There is no plan phase: the agent explores the codebase and implements the
+# ticket directly, in one shot, fully autonomously (no human checkpoint).
 agent:
   executable: "claude"             # must resolve on PATH, or set a full path
-  max_turns:
-    plan: 20
-    implement: 40
-  timeout_seconds:
-    plan: 600
-    implement: 1800
+  max_turns: 40
+  timeout_seconds: 1800
   allowed_tools:
-    plan: ["Read", "Grep", "Glob"]                 # read-only — no Edit/Write/Bash
-    implement:
-      - "Read"
-      - "Grep"
-      - "Glob"
-      - "Edit"
-      - "Write"
-      - "Bash(git status:*)"
-      - "Bash(git diff:*)"
-      - "Bash(dotnet build:*)"
-      - "Bash(dotnet test:*)"
-      - "Bash(npm run build:*)"
-      - "Bash(npm test:*)"
-      - "Bash(python -m pytest:*)"
-      - "Bash(python -m unittest:*)"
-  require_plan_approval: true      # stop after Phase A until `approve <KEY>`
-  max_retries: 2                   # phase B retries on validation failure before failing the run
+    - "Read"
+    - "Grep"
+    - "Glob"
+    - "Edit"
+    - "Write"
+    - "Bash(git status:*)"
+    - "Bash(git diff:*)"
+    - "Bash(dotnet build:*)"
+    - "Bash(dotnet test:*)"
+    - "Bash(npm run build:*)"
+    - "Bash(npm test:*)"
+    - "Bash(python -m pytest:*)"
+    - "Bash(python -m unittest:*)"
+  max_retries: 2                   # retries on post-implementation validation failure before failing the run
 
 # ── DiffGuard ────────────────────────────────────────────────────────────────
 diff_guard:

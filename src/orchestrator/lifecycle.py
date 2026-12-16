@@ -1,8 +1,8 @@
-"""Orchestrates one ticket through steps 1-5 of the run lifecycle: routing,
-detection, worktree creation, baseline validation, and the plan phase with
-its approval gate. Steps 6-10 (implement, validate, diff guard, commit,
-report) are built in Phase 4 — see the comment in run_ticket() for exactly
-where that picks up.
+"""Orchestrates one ticket through the full run lifecycle: route, detect,
+create the worktree, baseline-validate, implement directly from the ticket
+(with retries on validation failure), DiffGuard, commit, publish, and
+report. Fully autonomous -- there is no plan phase and no human checkpoint;
+the agent explores and implements the ticket in one shot.
 
 Fail-safe by construction: any failure along the way comments the ticket
 with a clear reason, transitions it to Failed, and raises LifecycleError.
@@ -11,7 +11,6 @@ Nothing here ever deletes a worktree or branch.
 
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from datetime import datetime, timezone
@@ -22,24 +21,24 @@ from typing import Optional
 from pydantic import BaseModel
 
 from . import detection, git_utils, naming
-from .agent_runner import AgentError, AgentPhase, AgentRunner
+from .agent_runner import AgentError, AgentRunner
 from .audit import AuditLog
 from .config import Settings
 from .detection import DetectionError, DetectionResult
-from .models import Plan, Ticket
-from .prompts import render_plan_prompt
-from .repo_hosts.local import LocalRepoHost
+from .diff_guard import DiffGuard
+from .models import Ticket
+from .prompts import render_prompt, render_retry_feedback
+from .report import write_report
+from .repo_hosts.local import LocalRepoHost, LocalRepoHostError
 from .router import RouteResult, Router, RouterError
 from .ticket_sources.base import TicketSource
-from .validator import Validator
+from .validator import ValidationResult, Validator
 
 
 class RunStatus(str, Enum):
     STARTED = "started"
-    AWAITING_APPROVAL = "awaiting_approval"
-    APPROVED = "approved"
+    REPORTED = "reported"
     FAILED = "failed"
-    REJECTED = "rejected"
 
 
 class RunState(BaseModel):
@@ -51,7 +50,6 @@ class RunState(BaseModel):
     branch_name: str
     workspace_path: Path
     run_dir: Path
-    plan_path: Optional[Path] = None
     created_at: datetime
     updated_at: datetime
 
@@ -82,35 +80,21 @@ def load_run_state(run_dir: Path) -> RunState:
     return RunState.model_validate_json(_state_path(run_dir).read_text(encoding="utf-8"))
 
 
-def find_latest_run_state(runs_dir: Path, ticket_key: str) -> Optional[RunState]:
-    """The most recently updated run for this ticket that has persisted state, or
-    None if it has never been run."""
+def find_all_run_states(runs_dir: Path, ticket_key: str) -> list[RunState]:
+    """Every run for this ticket that has persisted state, oldest first."""
     ticket_runs_dir = runs_dir / ticket_key
     if not ticket_runs_dir.is_dir():
-        return None
-    states = []
-    for run_dir in ticket_runs_dir.iterdir():
-        if _state_path(run_dir).exists():
-            states.append(load_run_state(run_dir))
-    if not states:
-        return None
-    return max(states, key=lambda s: s.updated_at)
-
-
-def _render_plan_markdown(plan: Plan) -> str:
-    lines = ["# Plan", "", "## Understanding", plan.understanding, "", "## Files"]
-    lines += [f"- `{f.path}` — {f.reason}" for f in plan.files] or ["(none)"]
-    lines += ["", "## Conventions followed"]
-    lines += [f"- {c}" for c in plan.conventions] or ["(none)"]
-    lines += ["", "## Risks"]
-    lines += [f"- {r}" for r in plan.risks] or ["(none)"]
-    lines += ["", "## Validation approach", plan.validation_approach]
-    return "\n".join(lines) + "\n"
+        return []
+    states = [
+        load_run_state(run_dir) for run_dir in ticket_runs_dir.iterdir() if _state_path(run_dir).exists()
+    ]
+    return sorted(states, key=lambda s: s.created_at)
 
 
 class TicketRunner:
-    """Runs one ticket through steps 1-5. Construct once per `settings`/`ticket_source`
-    pair and reuse it across tickets (e.g. inside `run --once`'s loop)."""
+    """Runs one ticket through the full lifecycle, start to finish, in a
+    single call. Construct once per `settings`/`ticket_source` pair and
+    reuse it across tickets (e.g. inside `run --once`'s loop)."""
 
     def __init__(self, settings: Settings, ticket_source: TicketSource, templates_dir: Path):
         self._settings = settings
@@ -119,12 +103,9 @@ class TicketRunner:
         agent = settings.agent
         self._agent_runner = AgentRunner(
             executable=agent.executable,
-            allowed_tools={AgentPhase.PLAN: agent.allowed_tools.plan, AgentPhase.IMPLEMENT: agent.allowed_tools.implement},
-            max_turns={AgentPhase.PLAN: agent.max_turns.plan, AgentPhase.IMPLEMENT: agent.max_turns.implement},
-            timeout_seconds={
-                AgentPhase.PLAN: agent.timeout_seconds.plan,
-                AgentPhase.IMPLEMENT: agent.timeout_seconds.implement,
-            },
+            allowed_tools=agent.allowed_tools,
+            max_turns=agent.max_turns,
+            timeout_seconds=agent.timeout_seconds,
             redaction_patterns=settings.redaction.patterns,
         )
 
@@ -143,47 +124,150 @@ class TicketRunner:
 
         route = self._route(ticket, run_id, audit)
         result = self._detect(ticket, route, run_id, audit)
-        workspace, branch_name = self._prepare_workspace(ticket, route, result, run_dir, run_id, audit)
-        self._run_baseline(ticket, result, workspace, run_dir, run_id, audit)
-        plan, plan_path = self._run_plan_phase(ticket, result, workspace, run_dir, run_id, audit)
+        host, workspace, branch_name = self._prepare_workspace(ticket, route, result, run_dir, run_id, audit)
+        baseline = self._run_baseline(ticket, result, workspace, run_dir, run_id, audit)
 
         now = datetime.now(timezone.utc)
-        if self._settings.agent.require_plan_approval:
-            self._tickets.transition(ticket.key, self._settings.statuses.awaiting_approval)
-            self._tickets.add_comment(
-                ticket.key,
-                f"Plan ready for review: {plan_path}. Run `orchestrator approve {ticket.key}` or "
-                f"`orchestrator reject {ticket.key} --reason \"...\"`.",
-            )
-            status = RunStatus.AWAITING_APPROVAL
-            audit.record(run_id, ticket.key, "plan_complete", {}, "awaiting_approval")
-        else:
-            # Phase B (implement) isn't built yet — arrives in Phase 4. Fail cleanly
-            # rather than pretend to continue past the plan.
-            self._fail(
-                ticket,
-                run_id,
-                audit,
-                "agent.require_plan_approval is false, but the implement phase isn't built yet "
-                "(arrives in Phase 4). Set agent.require_plan_approval: true to stop at the plan "
-                "for manual review in the meantime.",
-            )
-            raise LifecycleError("Implement phase not available yet (Phase 4)")
-
         state = RunState(
             run_id=run_id,
             ticket_key=ticket.key,
-            status=status,
+            status=RunStatus.STARTED,
             repo_path=route.repo_path,
             base_branch=result.default_branch,
             branch_name=branch_name,
             workspace_path=workspace,
             run_dir=run_dir,
-            plan_path=plan_path,
             created_at=now,
             updated_at=now,
         )
         save_run_state(state)
+
+        return self._continue(ticket=ticket, state=state, result=result, host=host, audit=audit, baseline=baseline)
+
+    def _continue(
+        self,
+        *,
+        ticket: Ticket,
+        state: RunState,
+        result: DetectionResult,
+        host: LocalRepoHost,
+        audit: AuditLog,
+        baseline: ValidationResult,
+    ) -> RunState:
+        max_attempts = self._settings.agent.max_retries + 1
+        attempt = 1
+        retry_feedback: Optional[str] = None
+        total_duration = 0.0
+        total_turns = 0
+        deviations = ""
+        template_path = self._templates_dir / "implement.md"
+
+        while True:
+            prompt = render_prompt(template_path, ticket, result, retry_feedback=retry_feedback)
+            try:
+                agent_result = self._agent_runner.run(
+                    prompt, cwd=state.workspace_path, run_dir=state.run_dir, attempt=attempt
+                )
+            except AgentError as exc:
+                self._fail(ticket, state.run_id, audit, f"Implementation failed on attempt {attempt}: {exc}")
+                raise LifecycleError(str(exc)) from exc
+
+            deviations = agent_result.final_message
+            total_duration += agent_result.duration_seconds
+            total_turns += agent_result.turns_used or 0
+
+            post = Validator(
+                build_command=result.build_command,
+                test_command=result.test_command,
+                cwd=state.workspace_path,
+                build_timeout_seconds=self._settings.build.timeout_seconds,
+                test_timeout_seconds=self._settings.test.timeout_seconds,
+                tail_lines=self._settings.validator.output_tail_lines,
+                env_scrub_patterns=self._settings.env_scrub.patterns,
+                notes=result.notes,
+            ).run()
+            (state.run_dir / f"post_validation_attempt{attempt}.json").write_text(
+                post.model_dump_json(indent=2), encoding="utf-8"
+            )
+            audit.record(
+                state.run_id, ticket.key, "implement_attempt",
+                {"attempt": attempt, "passed": post.passed}, "ok" if post.passed else "error",
+                agent_result.duration_seconds,
+            )
+
+            if post.passed:
+                break
+            if attempt >= max_attempts:
+                self._fail(
+                    ticket, state.run_id, audit,
+                    f"Implementation failed validation after {attempt} attempt(s) — see "
+                    f"{state.run_dir / f'post_validation_attempt{attempt}.json'}.",
+                )
+                raise LifecycleError("Implementation validation failed after all retries")
+
+            retry_feedback = render_retry_feedback(attempt + 1, post)
+            attempt += 1
+
+        diff_result = DiffGuard(
+            worktree_path=state.workspace_path,
+            base_branch=state.base_branch,
+            protected_patterns=self._settings.diff_guard.protected_patterns,
+            max_changed_files=self._settings.diff_guard.max_changed_files,
+            secret_patterns=self._settings.redaction.patterns,
+        ).check()
+        (state.run_dir / "diff_guard.json").write_text(diff_result.model_dump_json(indent=2), encoding="utf-8")
+        audit.record(
+            state.run_id, ticket.key, "diff_guard", {"changed_files": len(diff_result.changed_files)},
+            "ok" if diff_result.passed else "error",
+        )
+        if not diff_result.passed:
+            self._fail(
+                ticket, state.run_id, audit, f"DiffGuard rejected the changes: {'; '.join(diff_result.violations)}"
+            )
+            raise LifecycleError("DiffGuard rejected the run")
+
+        changed_lines = "\n".join(f"- {cf.status} {cf.path}" for cf in diff_result.changed_files) or "(no files changed)"
+        commit_message = f"{ticket.key}: {ticket.fields.summary}\n\nChanged files:\n{changed_lines}\n\nRun: {state.run_id}"
+        try:
+            commit_sha = host.commit(commit_message)
+        except (git_utils.GitError, LocalRepoHostError) as exc:
+            self._fail(ticket, state.run_id, audit, f"Commit failed: {exc}")
+            raise LifecycleError(str(exc)) from exc
+        audit.record(state.run_id, ticket.key, "commit", {"sha": commit_sha}, "ok")
+
+        host.publish(state.branch_name)
+
+        report_path = state.run_dir / "report.md"
+        write_report(
+            report_path=report_path,
+            ticket=ticket,
+            repo_path=state.repo_path,
+            branch_name=state.branch_name,
+            detection_result=result,
+            baseline=baseline,
+            post=post,
+            diff_result=diff_result,
+            deviations=deviations,
+            total_duration_seconds=total_duration,
+            total_turns=total_turns,
+            attempts=attempt,
+            run_id=state.run_id,
+            run_dir=state.run_dir,
+            global_audit_log=self._settings.paths.audit_log,
+            commit_sha=commit_sha,
+        )
+        host.open_review(title=f"{ticket.key}: {ticket.fields.summary}", body=report_path.read_text(encoding="utf-8"))
+        audit.record(state.run_id, ticket.key, "report", {"report_path": str(report_path)}, "ok")
+
+        self._tickets.add_comment(
+            ticket.key, f"Implementation complete and committed ({commit_sha[:12]}). Report: {report_path}"
+        )
+        self._tickets.transition(ticket.key, self._settings.statuses.in_review)
+
+        state.status = RunStatus.REPORTED
+        state.updated_at = datetime.now(timezone.utc)
+        save_run_state(state)
+        audit.record(state.run_id, ticket.key, "run_complete", {}, "ok")
         return state
 
     def _fail(self, ticket: Ticket, run_id: str, audit: AuditLog, message: str) -> None:
@@ -223,7 +307,7 @@ class TicketRunner:
 
     def _prepare_workspace(
         self, ticket: Ticket, route: RouteResult, result: DetectionResult, run_dir: Path, run_id: str, audit: AuditLog
-    ) -> tuple[Path, str]:
+    ) -> tuple[LocalRepoHost, Path, str]:
         start = time.monotonic()
         branch = naming.branch_name(
             self._settings.repo.branch_prefix, ticket.key, ticket.fields.summary, self._settings.repo.slug_max_length
@@ -243,11 +327,11 @@ class TicketRunner:
             run_id, ticket.key, "prepare_workspace",
             {"branch": branch, "workspace": str(workspace)}, "ok", time.monotonic() - start,
         )
-        return workspace, branch
+        return host, workspace, branch
 
     def _run_baseline(
         self, ticket: Ticket, result: DetectionResult, workspace: Path, run_dir: Path, run_id: str, audit: AuditLog
-    ) -> None:
+    ) -> ValidationResult:
         start = time.monotonic()
         validator = Validator(
             build_command=result.build_command,
@@ -276,35 +360,4 @@ class TicketRunner:
             run_id, ticket.key, "baseline",
             {"build_command": result.build_command, "test_command": result.test_command}, "ok", duration,
         )
-
-    def _run_plan_phase(
-        self, ticket: Ticket, result: DetectionResult, workspace: Path, run_dir: Path, run_id: str, audit: AuditLog
-    ) -> tuple[Plan, Path]:
-        start = time.monotonic()
-        template_path = self._templates_dir / "phase_a_plan.md"
-        prompt = render_plan_prompt(template_path, ticket, result)
-
-        try:
-            agent_result = self._agent_runner.run(AgentPhase.PLAN, prompt, cwd=workspace, run_dir=run_dir)
-        except AgentError as exc:
-            self._fail(ticket, run_id, audit, f"Plan phase failed: {exc}")
-            raise LifecycleError(str(exc)) from exc
-
-        try:
-            plan = Plan.model_validate(json.loads(agent_result.final_message))
-        except Exception as exc:
-            self._fail(
-                ticket, run_id, audit,
-                f"Plan phase did not return a valid plan: {exc}. See {agent_result.stream_log_path}.",
-            )
-            raise LifecycleError(str(exc)) from exc
-
-        plan_json_path = run_dir / "plan.json"
-        plan_md_path = run_dir / "plan.md"
-        plan_json_path.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
-        plan_md_path.write_text(_render_plan_markdown(plan), encoding="utf-8")
-
-        audit.record(
-            run_id, ticket.key, "plan_phase", {"turns_used": agent_result.turns_used}, "ok", time.monotonic() - start
-        )
-        return plan, plan_json_path
+        return baseline
