@@ -1,0 +1,140 @@
+# Orchestrator configuration — every key the code reads is documented here.
+# Copy this file to config.yaml (git-ignored) and fill in your values.
+# `orchestrator init` does this for you for the keys it asks about.
+#
+# Precedence: CLI arguments > config.yaml > auto-detection > these defaults.
+# Nothing in the orchestrator's code hard-codes a path, branch name, status
+# string, tool list, limit or timeout — if you don't see it here, it isn't
+# configurable yet and should be added here rather than hard-coded in code.
+
+# ── Project identity ────────────────────────────────────────────────────────
+project:
+  key: "DEMO"                 # PROJECT_KEY prefix for ticket keys: <PROJECT_KEY>-<n>
+
+# Author name recorded on comments the orchestrator itself writes to tickets
+# (e.g. failure explanations, routing errors, run summaries).
+comment_author: "orchestrator"
+
+# ── Where the orchestrator keeps its own runtime state (all git-ignored) ────
+paths:
+  tickets_dir: "./data/tickets"      # LocalTicketSource: one JSON file per ticket
+  runs_dir: "./runs"                 # per-run folders: runs/<KEY>/<run-id>/
+  workspace_dir: "./workspaces"      # `git worktree add` targets, outside the target repo
+  audit_log: "./audit/events.jsonl"  # global append-only AuditEvent JSONL
+
+# ── Target repo + branching ─────────────────────────────────────────────────
+repo:
+  path: "./Bulky_mvc"             # target repo (must be clean; never modified directly, only via worktrees)
+  default_branch: null            # null => auto-detect via `git symbolic-ref refs/remotes/origin/HEAD`;
+                                   # set explicitly to skip detection or if detection is ambiguous
+  branch_prefix: "ai"             # feature branch = <branch_prefix>/<KEY>-<slug>
+  slug_max_length: 40             # max characters of the summary-derived slug in the branch name
+  git_identity:
+    name: null                    # null => fall back to `git config user.name` in the target repo; else stop
+    email: null                   # null => fall back to `git config user.email`; else stop
+
+# ── Routing: ticket -> {repo, base_branch} ──────────────────────────────────
+router:
+  repos:
+    default:
+      path: "./Bulky_mvc"          # named repo entries (future: multiple repos for multiple project keys)
+      base_branch: null            # null => use repo.default_branch detection
+  rules:                           # a ticket's project key (parsed from its KEY prefix) MUST match a rule,
+                                    # or routing fails the ticket with a comment — no implicit fallback
+    - project_key: "DEMO"
+      repo: "default"
+      base_branch: null            # optional override of this repo's base branch for this project key
+      component_overrides: []      # optional: match on fields.components for finer routing, e.g.:
+      # component_overrides:
+      #   - component: "frontend"
+      #     repo: "default"
+      #     base_branch: "develop"
+
+# ── Ticket status names (all configurable strings, used verbatim) ──────────
+statuses:
+  backlog: "Backlog"               # default status for `ticket new`
+  ready: "Ready for Dev"           # set by `ticket ready <KEY>`; required (with trigger_label) for list_ready()
+  in_progress: "In Progress"
+  awaiting_approval: "Awaiting Approval"
+  in_review: "In Review"
+  failed: "Failed"
+  rejected: "Rejected"             # set by `reject <KEY>`; terminal until manually moved back to ready
+
+# list_ready() requires BOTH status == statuses.ready AND this label present on the ticket
+trigger_label: "ai-ready"
+
+# ── Stack/command detection overrides (config always wins over detection) ──
+detection:
+  force_stack: null                # e.g. "dotnet" | "node" | "python" — required if >1 stack is detected
+  build_command: null              # overrides the fully-detected build command
+  test_command: null               # overrides the fully-detected test command
+
+build:
+  timeout_seconds: 600
+
+test:
+  timeout_seconds: 600
+
+validator:
+  output_tail_lines: 200           # N lines of build/test output captured in results + report
+
+# ── Secret handling ──────────────────────────────────────────────────────────
+env_scrub:
+  # glob patterns over ENV VAR NAMES, applied only to build/test subprocess environments
+  # (never applied to the `claude` subprocess — it uses its own existing login/env)
+  patterns:
+    - "*_API_KEY"
+    - "*_TOKEN"
+    - "*_SECRET"
+    - "*_PASSWORD"
+
+redaction:
+  # regexes over STRING CONTENT, applied to all logs/report output and to DiffGuard's secret scan
+  patterns:
+    - "(?i)api[_-]?key"
+    - "(?i)secret"
+    - "(?i)token"
+    - "(?i)password"
+
+# ── Agent (Claude Code headless) ────────────────────────────────────────────
+agent:
+  executable: "claude"             # must resolve on PATH, or set a full path
+  max_turns:
+    plan: 20
+    implement: 40
+  timeout_seconds:
+    plan: 600
+    implement: 1800
+  allowed_tools:
+    plan: ["Read", "Grep", "Glob"]                 # read-only — no Edit/Write/Bash
+    implement:
+      - "Read"
+      - "Grep"
+      - "Glob"
+      - "Edit"
+      - "Write"
+      - "Bash(git status:*)"
+      - "Bash(git diff:*)"
+      - "Bash(dotnet build:*)"
+      - "Bash(dotnet test:*)"
+      - "Bash(npm run build:*)"
+      - "Bash(npm test:*)"
+      - "Bash(python -m pytest:*)"
+      - "Bash(python -m unittest:*)"
+  require_plan_approval: true      # stop after Phase A until `approve <KEY>`
+  max_retries: 2                   # phase B retries on validation failure before failing the run
+
+# ── DiffGuard ────────────────────────────────────────────────────────────────
+diff_guard:
+  max_changed_files: 25
+  protected_patterns:
+    - "*.sln"
+    - "*.csproj"
+    - "package-lock.json"
+    - "*.lock"
+    - ".github/**"
+  # secret scan reuses redaction.patterns above
+
+# ── CLI watch mode ───────────────────────────────────────────────────────────
+watch:
+  poll_interval_seconds: 30
