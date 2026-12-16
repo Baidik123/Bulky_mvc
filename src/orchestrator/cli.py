@@ -14,6 +14,7 @@ from typing import List, Optional
 import typer
 
 from . import detection, git_utils
+from .agent_runner import AgentNotFoundError
 from .config import ConfigError, Settings, load_settings
 from .lifecycle import LifecycleError, TicketRunner, find_all_run_states
 from .ticket_sources.base import TicketNotFoundError
@@ -64,6 +65,16 @@ def _find_templates_dir() -> Path:
             return candidate
     typer.secho("Error: could not find the templates/ directory.", fg=typer.colors.RED)
     raise typer.Exit(code=1)
+
+
+def _build_runner_or_exit(settings: Settings, source: LocalTicketSource) -> TicketRunner:
+    """Constructs the TicketRunner, turning a misconfigured agent executable
+    into a clear one-line error instead of a traceback."""
+    try:
+        return TicketRunner(settings, source, _find_templates_dir())
+    except AgentNotFoundError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(code=1)
 
 
 def _process_ready_tickets(runner: TicketRunner, source: LocalTicketSource, should_stop=lambda: False) -> int:
@@ -289,8 +300,7 @@ def run(
 
     settings = _load_settings_or_exit(config)
     source = _ticket_source(settings)
-    templates_dir = _find_templates_dir()
-    runner = TicketRunner(settings, source, templates_dir)
+    runner = _build_runner_or_exit(settings, source)
 
     failures = _process_ready_tickets(runner, source)
     if failures:
@@ -306,8 +316,7 @@ def watch(config: Optional[Path] = typer.Option(None, "--config")) -> None:
     """
     settings = _load_settings_or_exit(config)
     source = _ticket_source(settings)
-    templates_dir = _find_templates_dir()
-    runner = TicketRunner(settings, source, templates_dir)
+    runner = _build_runner_or_exit(settings, source)
     interval = settings.watch.poll_interval_seconds
 
     stop_requested = False

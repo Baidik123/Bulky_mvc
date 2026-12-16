@@ -98,7 +98,12 @@ redaction:
 # There is no plan phase: the agent explores the codebase and implements the
 # ticket directly, in one shot, fully autonomously (no human checkpoint).
 agent:
-  executable: "claude"             # must resolve on PATH, or set a full path
+  # Resolved via shutil.which() at startup; a bad value fails fast with a clear
+  # error. NOTE: subprocesses run with shell=False, so only the PATH this process
+  # inherited counts -- if your shell resolves `claude` via a profile-added
+  # directory (e.g. ~/.local/bin on Windows), set the absolute path here instead:
+  #   executable: "C:/Users/you/.local/bin/claude.exe"
+  executable: "claude"
   max_turns: 40
   timeout_seconds: 1800
   allowed_tools:

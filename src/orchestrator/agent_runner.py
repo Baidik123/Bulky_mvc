@@ -19,6 +19,7 @@ are safely ignored by the parser.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Optional, Union
 
@@ -30,6 +31,32 @@ from .redact import redact_text
 
 class AgentError(Exception):
     pass
+
+
+class AgentNotFoundError(AgentError):
+    """The configured agent executable could not be resolved to a real file."""
+
+
+def resolve_executable(tokens: list[str]) -> list[str]:
+    """Resolves the executable to an absolute path up front, so a misconfigured
+    `agent.executable` fails immediately with a clear message instead of a raw
+    FileNotFoundError from CreateProcess once a run is already underway.
+
+    Note this is deliberately stricter than a shell: subprocess runs with
+    shell=False, so a bare name only works if it's on the PATH *this process*
+    inherited. A tool installed somewhere your interactive shell's profile adds
+    to PATH (e.g. ~/.local/bin) may well not be visible here -- hence the
+    explicit resolution and the actionable error below.
+    """
+    name = tokens[0]
+    resolved = shutil.which(name)
+    if resolved is None:
+        raise AgentNotFoundError(
+            f"Could not find the agent executable {name!r} on PATH. "
+            f"Set `agent.executable` in config.yaml to its absolute path "
+            f"(e.g. \"C:/Users/you/.local/bin/claude.exe\"), or add its directory to PATH."
+        )
+    return [resolved, *tokens[1:]]
 
 
 class AgentRunResult(BaseModel):
@@ -52,7 +79,11 @@ class AgentRunner:
         # A list lets tests (and unusual real installs) invoke via an explicit
         # interpreter + script path, bypassing any shell/batch-file argument
         # relaying that can't carry a multi-line prompt argument intact.
-        self._executable_tokens = [executable] if isinstance(executable, str) else list(executable)
+        tokens = [executable] if isinstance(executable, str) else list(executable)
+        # Resolve now, at construction: `run --once` builds the TicketRunner
+        # before touching any ticket, so a bad executable fails before a
+        # worktree is created or a ticket is transitioned to In Progress.
+        self._executable_tokens = resolve_executable(tokens)
         self._allowed_tools = allowed_tools
         self._max_turns = max_turns
         self._timeout_seconds = timeout_seconds
