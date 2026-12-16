@@ -1,7 +1,7 @@
-"""Typer CLI. Phase 1 scope: `init` and `ticket *` are fully wired to
-LocalTicketSource; `run`/`watch`/`approve`/`reject`/`cleanup` exist as a
-skeleton (so the full command surface is visible in --help) but are stubs
-until their respective build phase lands.
+"""Typer CLI. `init` and `ticket *` are fully wired to LocalTicketSource;
+`run`/`watch`/`approve`/`reject`/`cleanup` exist as a skeleton (so the full
+command surface is visible in --help) but are stubs until their respective
+build phase lands.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from typing import List, Optional
 
 import typer
 
+from . import detection
 from .config import ConfigError, Settings, load_settings
 from .ticket_sources.base import TicketNotFoundError
 from .ticket_sources.local import LocalTicketSource
@@ -103,7 +104,22 @@ def init(
     typer.echo(f"  project.key = {project_key}")
     typer.echo(f"  repo.path   = {resolved_repo.as_posix()}")
     typer.echo()
-    typer.echo("Stack/build/test detection isn't implemented yet (Phase 2) — nothing to print there yet.")
+
+    settings = _load_settings_or_exit(config_yaml_path)
+    try:
+        result = detection.detect(
+            settings.repo.path, settings.detection, default_branch_override=settings.repo.default_branch
+        )
+    except detection.DetectionError as exc:
+        typer.secho(f"Detection could not complete: {exc}", fg=typer.colors.YELLOW)
+        return
+
+    typer.echo(f"Detected stack:    {result.stack}")
+    typer.echo(f"Default branch:    {result.default_branch}")
+    typer.echo(f"Build command:     {result.build_command or '(none)'}")
+    typer.echo(f"Test command:      {result.test_command or '(none)'}")
+    for note in result.notes:
+        typer.echo(f"  note: {note}")
 
 
 @ticket_app.command("new")
