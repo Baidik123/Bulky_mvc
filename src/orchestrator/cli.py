@@ -7,13 +7,16 @@ build phase lands.
 from __future__ import annotations
 
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 import typer
 
 from . import detection
+from .audit import AuditLog
 from .config import ConfigError, Settings, load_settings
+from .lifecycle import LifecycleError, RunStatus, TicketRunner, find_latest_run_state, save_run_state
 from .ticket_sources.base import TicketNotFoundError
 from .ticket_sources.local import LocalTicketSource
 
@@ -50,6 +53,18 @@ def _find_config_example() -> Optional[Path]:
         if candidate.exists():
             return candidate
     return None
+
+
+def _find_templates_dir() -> Path:
+    candidates = [
+        Path.cwd() / "templates",
+        Path(__file__).resolve().parent.parent.parent / "templates",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    typer.secho("Error: could not find the templates/ directory.", fg=typer.colors.RED)
+    raise typer.Exit(code=1)
 
 
 def _not_yet(feature: str, phase: str) -> None:
@@ -241,9 +256,41 @@ def ticket_ready(key: str, config: Optional[Path] = typer.Option(None, "--config
 
 
 @app.command()
-def run(once: bool = typer.Option(False, "--once")) -> None:
-    """Process ready tickets one at a time, then exit."""
-    _not_yet("run", "Phase 2+")
+def run(
+    once: bool = typer.Option(False, "--once"),
+    config: Optional[Path] = typer.Option(None, "--config"),
+) -> None:
+    """Process ready tickets one at a time, then exit.
+
+    Through the plan phase + approval gate (steps 1-5) only, for now — the
+    implement/validate/commit/report steps arrive in Phase 4.
+    """
+    if not once:
+        _not_yet("run (without --once)", "Phase 5 (`watch`)")
+
+    settings = _load_settings_or_exit(config)
+    source = _ticket_source(settings)
+    templates_dir = _find_templates_dir()
+    runner = TicketRunner(settings, source, templates_dir)
+
+    tickets = source.list_ready()
+    if not tickets:
+        typer.echo("No ready tickets.")
+        return
+
+    failures = 0
+    for ticket in tickets:
+        typer.echo(f"== {ticket.key}: {ticket.fields.summary} ==")
+        try:
+            state = runner.run_ticket(ticket)
+        except LifecycleError as exc:
+            failures += 1
+            typer.secho(f"  failed: {exc}", fg=typer.colors.RED)
+            continue
+        typer.secho(f"  {state.status.value} — plan at {state.plan_path}", fg=typer.colors.GREEN)
+
+    if failures:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -253,15 +300,59 @@ def watch() -> None:
 
 
 @app.command()
-def approve(key: str) -> None:
-    """Approve an awaiting-approval plan and resume implementation."""
-    _not_yet("approve", "Phase 3")
+def approve(key: str, config: Optional[Path] = typer.Option(None, "--config")) -> None:
+    """Approve an awaiting-approval plan.
+
+    In this phase this just records the approval — actually resuming with the
+    implement phase arrives in Phase 4.
+    """
+    settings = _load_settings_or_exit(config)
+    source = _ticket_source(settings)
+    state = find_latest_run_state(settings.paths.runs_dir, key)
+    if state is None or state.status != RunStatus.AWAITING_APPROVAL:
+        typer.secho(f"No awaiting-approval run found for {key}.", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    state.status = RunStatus.APPROVED
+    state.updated_at = datetime.now(timezone.utc)
+    save_run_state(state)
+
+    audit = AuditLog(settings.paths.audit_log, state.run_dir / "audit.jsonl", settings.redaction.patterns)
+    audit.record(state.run_id, key, "plan_approved", {}, "ok")
+
+    source.add_comment(key, f"Plan approved. Implementation will begin once Phase 4 is built (run {state.run_id}).")
+    typer.secho(f"{key}: plan approved (run {state.run_id}).", fg=typer.colors.GREEN)
+    typer.echo("Note: the implement phase isn't built yet (Phase 4) — nothing will execute from here yet.")
 
 
 @app.command()
-def reject(key: str, reason: str = typer.Option(..., "--reason")) -> None:
-    """Reject an awaiting-approval plan with a reason."""
-    _not_yet("reject", "Phase 3")
+def reject(
+    key: str,
+    reason: str = typer.Option(..., "--reason"),
+    config: Optional[Path] = typer.Option(None, "--config"),
+) -> None:
+    """Reject an awaiting-approval plan with a reason. Leaves the worktree/branch in place."""
+    settings = _load_settings_or_exit(config)
+    source = _ticket_source(settings)
+    state = find_latest_run_state(settings.paths.runs_dir, key)
+    if state is None or state.status != RunStatus.AWAITING_APPROVAL:
+        typer.secho(f"No awaiting-approval run found for {key}.", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    state.status = RunStatus.REJECTED
+    state.updated_at = datetime.now(timezone.utc)
+    save_run_state(state)
+
+    audit = AuditLog(settings.paths.audit_log, state.run_dir / "audit.jsonl", settings.redaction.patterns)
+    audit.record(state.run_id, key, "plan_rejected", {"reason": reason}, "ok")
+
+    source.add_comment(key, f"Plan rejected: {reason}")
+    source.transition(key, settings.statuses.rejected)
+    typer.secho(f"{key} -> {settings.statuses.rejected}", fg=typer.colors.GREEN)
+    typer.echo(
+        f"The worktree at {state.workspace_path} and branch {state.branch_name} were left in place. "
+        f"Run `orchestrator cleanup {key}` to remove the worktree, or `orchestrator ticket ready {key}` to retry."
+    )
 
 
 @app.command()

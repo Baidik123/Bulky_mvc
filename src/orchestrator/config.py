@@ -8,7 +8,7 @@ tool list, limit or timeout — if a value isn't here, add it here first.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -154,7 +154,9 @@ class AgentAllowedToolsConfig(BaseModel):
 class AgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    executable: str = "claude"
+    # A list lets you invoke via an explicit interpreter + script path
+    # (e.g. ["python", "claude_wrapper.py"]) instead of a single PATH-resolved name.
+    executable: Union[str, list[str]] = "claude"
     max_turns: AgentTurnsConfig = Field(default_factory=AgentTurnsConfig)
     timeout_seconds: AgentTimeoutConfig = Field(default_factory=AgentTimeoutConfig)
     allowed_tools: AgentAllowedToolsConfig = Field(default_factory=AgentAllowedToolsConfig)
