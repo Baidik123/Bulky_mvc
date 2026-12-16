@@ -77,10 +77,8 @@ class StatusesConfig(BaseModel):
     backlog: str = "Backlog"
     ready: str = "Ready for Dev"
     in_progress: str = "In Progress"
-    awaiting_approval: str = "Awaiting Approval"
     in_review: str = "In Review"
     failed: str = "Failed"
-    rejected: str = "Rejected"
 
 
 class DetectionConfig(BaseModel):

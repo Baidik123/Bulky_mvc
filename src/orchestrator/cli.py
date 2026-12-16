@@ -1,11 +1,13 @@
-"""Typer CLI. `init`, `ticket *`, `run`, and `cleanup` are fully wired;
-`watch` remains a stub until Phase 5. There is no `approve`/`reject` --
-runs are fully autonomous, with no plan phase or human checkpoint.
+"""Typer CLI. `init`, `ticket *`, `run`, `watch`, and `cleanup` are fully
+wired. There is no `approve`/`reject` -- runs are fully autonomous, with no
+plan phase or human checkpoint.
 """
 
 from __future__ import annotations
 
+import signal
 import subprocess
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -64,9 +66,27 @@ def _find_templates_dir() -> Path:
     raise typer.Exit(code=1)
 
 
-def _not_yet(feature: str, phase: str) -> None:
-    typer.secho(f"`{feature}` isn't implemented yet — arriving in {phase}.", fg=typer.colors.YELLOW)
-    raise typer.Exit(code=1)
+def _process_ready_tickets(runner: TicketRunner, source: LocalTicketSource, should_stop=lambda: False) -> int:
+    """Runs every currently-ready ticket to completion (or failure) and
+    returns the number of failures. Each ticket's full lifecycle runs to
+    completion before the next one starts; `should_stop` is checked only
+    between tickets, never mid-run."""
+    tickets = source.list_ready()
+    failures = 0
+    for ticket in tickets:
+        if should_stop():
+            break
+        typer.echo(f"== {ticket.key}: {ticket.fields.summary} ==")
+        try:
+            state = runner.run_ticket(ticket)
+        except LifecycleError as exc:
+            failures += 1
+            typer.secho(f"  failed: {exc}", fg=typer.colors.RED)
+            continue
+        typer.secho(f"  {state.status.value} — report at {state.run_dir / 'report.md'}", fg=typer.colors.GREEN)
+    if not tickets:
+        typer.echo("No ready tickets.")
+    return failures
 
 
 @app.command()
@@ -254,47 +274,62 @@ def ticket_ready(key: str, config: Optional[Path] = typer.Option(None, "--config
 
 @app.command()
 def run(
-    once: bool = typer.Option(False, "--once"),
+    once: bool = typer.Option(True, "--once", help="Process all currently-ready tickets once, then exit."),
     config: Optional[Path] = typer.Option(None, "--config"),
 ) -> None:
     """Process ready tickets one at a time, then exit.
 
     Each ticket runs the full lifecycle end to end, fully autonomously:
     route, detect, worktree, baseline, implement (with retries), DiffGuard,
-    commit, publish, report.
+    commit, publish, report. For continuous polling, use `watch` instead.
     """
     if not once:
-        _not_yet("run (without --once)", "Phase 5 (`watch`)")
+        typer.secho("`run` always processes the current batch once; use `watch` for continuous polling.", fg=typer.colors.YELLOW)
+        raise typer.Exit(code=1)
 
     settings = _load_settings_or_exit(config)
     source = _ticket_source(settings)
     templates_dir = _find_templates_dir()
     runner = TicketRunner(settings, source, templates_dir)
 
-    tickets = source.list_ready()
-    if not tickets:
-        typer.echo("No ready tickets.")
-        return
-
-    failures = 0
-    for ticket in tickets:
-        typer.echo(f"== {ticket.key}: {ticket.fields.summary} ==")
-        try:
-            state = runner.run_ticket(ticket)
-        except LifecycleError as exc:
-            failures += 1
-            typer.secho(f"  failed: {exc}", fg=typer.colors.RED)
-            continue
-        typer.secho(f"  {state.status.value} — report at {state.run_dir / 'report.md'}", fg=typer.colors.GREEN)
-
+    failures = _process_ready_tickets(runner, source)
     if failures:
         raise typer.Exit(code=1)
 
 
 @app.command()
-def watch() -> None:
-    """Poll for ready tickets at the configured interval until Ctrl+C."""
-    _not_yet("watch", "Phase 5")
+def watch(config: Optional[Path] = typer.Option(None, "--config")) -> None:
+    """Poll for ready tickets at the configured interval until Ctrl+C.
+
+    A Ctrl+C is only honored between steps (between tickets, or while
+    waiting for the next poll) -- it never interrupts a ticket mid-run.
+    """
+    settings = _load_settings_or_exit(config)
+    source = _ticket_source(settings)
+    templates_dir = _find_templates_dir()
+    runner = TicketRunner(settings, source, templates_dir)
+    interval = settings.watch.poll_interval_seconds
+
+    stop_requested = False
+
+    def _request_stop(signum, frame) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+        typer.echo("\nStopping after the current step (Ctrl+C received)...")
+
+    previous_handler = signal.signal(signal.SIGINT, _request_stop)
+    try:
+        typer.echo(f"Watching for ready tickets every {interval}s. Press Ctrl+C to stop.")
+        while not stop_requested:
+            _process_ready_tickets(runner, source, should_stop=lambda: stop_requested)
+            for _ in range(interval):
+                if stop_requested:
+                    break
+                time.sleep(1)
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+    typer.echo("Stopped.")
 
 
 @app.command()

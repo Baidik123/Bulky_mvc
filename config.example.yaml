@@ -55,10 +55,8 @@ statuses:
   backlog: "Backlog"               # default status for `ticket new`
   ready: "Ready for Dev"           # set by `ticket ready <KEY>`; required (with trigger_label) for list_ready()
   in_progress: "In Progress"
-  awaiting_approval: "Awaiting Approval"
-  in_review: "In Review"
+  in_review: "In Review"           # set once the run commits and writes its report
   failed: "Failed"
-  rejected: "Rejected"             # set by `reject <KEY>`; terminal until manually moved back to ready
 
 # list_ready() requires BOTH status == statuses.ready AND this label present on the ticket
 trigger_label: "ai-ready"
