@@ -226,14 +226,35 @@ class TicketRunner:
             )
             raise LifecycleError("DiffGuard rejected the run")
 
-        changed_lines = "\n".join(f"- {cf.status} {cf.path}" for cf in diff_result.changed_files) or "(no files changed)"
-        commit_message = f"{ticket.key}: {ticket.fields.summary}\n\nChanged files:\n{changed_lines}\n\nRun: {state.run_id}"
-        try:
-            commit_sha = host.commit(commit_message)
-        except (git_utils.GitError, LocalRepoHostError) as exc:
-            self._fail(ticket, state.run_id, audit, f"Commit failed: {exc}")
-            raise LifecycleError(str(exc)) from exc
-        audit.record(state.run_id, ticket.key, "commit", {"sha": commit_sha}, "ok")
+        # DiffGuard staged everything, so a clean worktree here means this run
+        # produced nothing new to commit. That's either a no-op run (the agent
+        # did nothing -- a failure) or a resumed run whose work was already
+        # committed by an earlier attempt (fine: keep the existing commit).
+        if git_utils.is_clean(state.workspace_path):
+            if not diff_result.changed_files:
+                message = (
+                    "The agent finished without making any changes, and the branch is identical to "
+                    f"{state.base_branch}. Nothing was committed. See the transcript in "
+                    f"{state.run_dir} for what the agent did."
+                )
+                self._fail(ticket, state.run_id, audit, message)
+                raise LifecycleError("Agent produced no changes")
+            commit_sha = git_utils.head_sha(state.workspace_path)
+            print(f"  note: no new changes this run; branch already holds the work at {commit_sha[:12]}")
+            audit.record(state.run_id, ticket.key, "commit", {"sha": commit_sha, "skipped": True}, "ok")
+        else:
+            changed_lines = (
+                "\n".join(f"- {cf.status} {cf.path}" for cf in diff_result.changed_files) or "(no files changed)"
+            )
+            commit_message = (
+                f"{ticket.key}: {ticket.fields.summary}\n\nChanged files:\n{changed_lines}\n\nRun: {state.run_id}"
+            )
+            try:
+                commit_sha = host.commit(commit_message)
+            except (git_utils.GitError, LocalRepoHostError) as exc:
+                self._fail(ticket, state.run_id, audit, f"Commit failed: {exc}")
+                raise LifecycleError(str(exc)) from exc
+            audit.record(state.run_id, ticket.key, "commit", {"sha": commit_sha}, "ok")
 
         host.publish(state.branch_name)
 
@@ -323,9 +344,12 @@ class TicketRunner:
         except git_utils.GitError as exc:
             self._fail(ticket, run_id, audit, str(exc))
             raise LifecycleError(str(exc)) from exc
+        if host.last_action != "created":
+            print(f"  note: resumed existing branch '{branch}' ({host.last_action})")
         audit.record(
             run_id, ticket.key, "prepare_workspace",
-            {"branch": branch, "workspace": str(workspace)}, "ok", time.monotonic() - start,
+            {"branch": branch, "workspace": str(workspace), "action": host.last_action},
+            "ok", time.monotonic() - start,
         )
         return host, workspace, branch
 

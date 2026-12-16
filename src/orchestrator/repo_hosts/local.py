@@ -29,11 +29,37 @@ class LocalRepoHost(RepoHost):
         self._repo_path: Optional[Path] = None
         self._workspace_path: Optional[Path] = None
         self._branch_name: Optional[str] = None
+        # What prepare_workspace() actually did, for the audit log and report:
+        # "created" | "reused_worktree" | "reused_branch".
+        self.last_action: Optional[str] = None
 
     def prepare_workspace(self, repo_path: Path, base_branch: str, branch_name: str) -> Path:
-        dir_name = branch_name.rsplit("/", 1)[-1]
-        workspace_path = self._workspace_dir / dir_name
-        git_utils.worktree_add(repo_path, workspace_path, branch_name, base_branch)
+        """Creates a worktree on a new branch, or resumes an existing one.
+
+        Re-running a ticket is normal (a previous run may have failed partway),
+        so this is idempotent rather than fatal: if the branch already has a
+        worktree we reuse it as-is; if the branch exists without one we check it
+        out into a fresh worktree. Note that reusing a branch that already has
+        commits means the "baseline" validation measures that branch's current
+        state, not pristine base -- which is the useful question when resuming.
+        """
+        existing_worktree = git_utils.find_worktree_for_branch(repo_path, branch_name)
+        if existing_worktree is not None:
+            workspace_path = existing_worktree
+            self.last_action = "reused_worktree"
+        else:
+            workspace_path = self._workspace_dir / branch_name.rsplit("/", 1)[-1]
+            if git_utils.branch_exists(repo_path, branch_name):
+                git_utils.worktree_add(
+                    repo_path, workspace_path, branch_name, base_branch, create_branch=False
+                )
+                self.last_action = "reused_branch"
+            else:
+                git_utils.worktree_add(
+                    repo_path, workspace_path, branch_name, base_branch, create_branch=True
+                )
+                self.last_action = "created"
+
         self._repo_path = repo_path
         self._workspace_path = workspace_path
         self._branch_name = branch_name

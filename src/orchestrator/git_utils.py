@@ -71,11 +71,47 @@ def branch_exists(repo_path: Path, name: str) -> bool:
     return result.returncode == 0
 
 
-def worktree_add(repo_path: Path, worktree_path: Path, branch: str, base_branch: str) -> None:
-    if branch_exists(repo_path, branch):
-        raise GitError(f"Branch '{branch}' already exists. Refusing to create a duplicate worktree.")
+def list_worktrees(repo_path: Path) -> list[tuple[Path, Optional[str]]]:
+    """Every registered worktree as (path, branch_name). branch_name is None
+    for a detached-HEAD worktree."""
+    result = _run(["worktree", "list", "--porcelain"], cwd=repo_path)
+    entries: list[tuple[Path, Optional[str]]] = []
+    path: Optional[Path] = None
+    branch: Optional[str] = None
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            if path is not None:
+                entries.append((path, branch))
+            path = Path(line[len("worktree ") :])
+            branch = None
+        elif line.startswith("branch "):
+            ref = line[len("branch ") :]
+            branch = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
+    if path is not None:
+        entries.append((path, branch))
+    return entries
+
+
+def find_worktree_for_branch(repo_path: Path, branch: str) -> Optional[Path]:
+    for path, worktree_branch in list_worktrees(repo_path):
+        if worktree_branch == branch:
+            return path
+    return None
+
+
+def worktree_add(
+    repo_path: Path, worktree_path: Path, branch: str, base_branch: str, create_branch: bool = True
+) -> None:
+    """Adds a worktree. With create_branch=True the branch is created from
+    base_branch (and must not already exist); with False an existing branch is
+    checked out into the new worktree instead."""
+    if create_branch and branch_exists(repo_path, branch):
+        raise GitError(f"Branch '{branch}' already exists; use create_branch=False to check it out.")
     worktree_path.parent.mkdir(parents=True, exist_ok=True)
-    _run(["worktree", "add", "-b", branch, str(worktree_path), base_branch], cwd=repo_path)
+    if create_branch:
+        _run(["worktree", "add", "-b", branch, str(worktree_path), base_branch], cwd=repo_path)
+    else:
+        _run(["worktree", "add", str(worktree_path), branch], cwd=repo_path)
 
 
 def worktree_remove(repo_path: Path, worktree_path: Path, force: bool = False) -> None:
@@ -88,6 +124,10 @@ def worktree_remove(repo_path: Path, worktree_path: Path, force: bool = False) -
 def current_branch(worktree_path: Path) -> str:
     result = _run(["rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree_path)
     return result.stdout.strip()
+
+
+def head_sha(worktree_path: Path) -> str:
+    return _run(["rev-parse", "HEAD"], cwd=worktree_path).stdout.strip()
 
 
 def commit_all(worktree_path: Path, branch: str, message: str, author_name: str, author_email: str) -> str:
