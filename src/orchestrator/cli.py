@@ -77,6 +77,19 @@ def _build_runner_or_exit(settings: Settings, source: LocalTicketSource) -> Tick
         raise typer.Exit(code=1)
 
 
+def _dedupe_existing_by_workspace(states: list) -> list:
+    """Keeps one entry per resolved workspace path, dropping paths that no
+    longer exist on disk. A ticket's branch name (and therefore its worktree
+    folder) comes only from the ticket itself, not the run attempt, so every
+    retry's RunState points at the SAME physical path -- without this, acting
+    on "every run" would try the same worktree once per retry."""
+    by_path = {}
+    for state in states:
+        if state.workspace_path.exists():
+            by_path[state.workspace_path.resolve()] = state
+    return list(by_path.values())
+
+
 def _process_ready_tickets(runner: TicketRunner, source: LocalTicketSource, should_stop=lambda: False) -> int:
     """Runs every currently-ready ticket to completion (or failure) and
     returns the number of failures. Each ticket's full lifecycle runs to
@@ -350,7 +363,7 @@ def cleanup(
     """Remove a ticket's worktree(s) only, after confirmation. Keeps the branch(es)."""
     settings = _load_settings_or_exit(config)
     states = find_all_run_states(settings.paths.runs_dir, key)
-    existing = [s for s in states if s.workspace_path.exists()]
+    existing = _dedupe_existing_by_workspace(states)
     if not existing:
         typer.echo(f"No worktrees found for {key}.")
         return
