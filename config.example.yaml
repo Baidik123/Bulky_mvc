@@ -32,6 +32,14 @@ repo:
   git_identity:
     name: null                    # null => fall back to `git config user.name` in the target repo; else stop
     email: null                   # null => fall back to `git config user.email`; else stop
+  # Opt-in: pushes the feature branch to `remote` after commit (local commit
+  # always happens regardless). Off by default -- merging into default_branch
+  # is ALWAYS manual no matter what this is set to; this only controls
+  # whether the branch itself reaches the remote so you can see/review it
+  # there too. A push failure (no remote, no auth, network) is logged but
+  # never undoes the local commit or fails the run.
+  push_feature_branch: false
+  remote: "origin"
 
 # ── Routing: ticket -> {repo, base_branch} ──────────────────────────────────
 router:

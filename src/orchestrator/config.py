@@ -29,6 +29,12 @@ class RepoConfig(BaseModel):
     branch_prefix: str = "ai"
     slug_max_length: int = 40
     git_identity: GitIdentityConfig = Field(default_factory=GitIdentityConfig)
+    # Opt-in: pushes the feature branch to `remote` after commit. Off by
+    # default -- merging into the base branch is always manual regardless of
+    # this setting; this only controls whether the branch itself reaches the
+    # remote so you can see/review it there too.
+    push_feature_branch: bool = False
+    remote: str = "origin"
 
 
 class ComponentOverride(BaseModel):

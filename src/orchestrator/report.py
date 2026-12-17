@@ -4,11 +4,20 @@ ticket through to the exact commands needed to review and merge manually."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from .detection import DetectionResult
 from .diff_guard import DiffGuardResult
 from .models import Ticket
 from .validator import ValidationResult
+
+
+_PUBLISH_DESCRIPTIONS = {
+    "pushed": "yes, pushed to the remote",
+    "disabled": "no (repo.push_feature_branch is false) -- local only",
+    "no_remote": "no -- configured remote was not found",
+    "failed": "no -- push failed (see console/audit log)",
+}
 
 
 def _validation_lines(label: str, result: ValidationResult) -> list[str]:
@@ -47,6 +56,7 @@ def write_report(
     run_dir: Path,
     global_audit_log: Path,
     commit_sha: str,
+    publish_result: Optional[str] = None,
 ) -> Path:
     lines: list[str] = [f"# Report: {ticket.key}: {ticket.fields.summary}", ""]
 
@@ -63,6 +73,7 @@ def write_report(
         f"- Base branch: `{detection_result.default_branch}`",
         f"- Feature branch: `{branch_name}`",
         f"- Commit: `{commit_sha}`",
+        f"- Published: {_PUBLISH_DESCRIPTIONS.get(publish_result, 'not attempted')}",
         "",
     ]
 

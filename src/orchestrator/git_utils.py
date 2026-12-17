@@ -71,6 +71,15 @@ def branch_exists(repo_path: Path, name: str) -> bool:
     return result.returncode == 0
 
 
+def remote_exists(path: Path, remote: str = "origin") -> bool:
+    result = _run(["remote", "get-url", remote], cwd=path, check=False)
+    return result.returncode == 0
+
+
+def push_branch(path: Path, branch: str, remote: str = "origin") -> None:
+    _run(["push", remote, branch], cwd=path)
+
+
 def list_worktrees(repo_path: Path) -> list[tuple[Path, Optional[str]]]:
     """Every registered worktree as (path, branch_name). branch_name is None
     for a detached-HEAD worktree."""

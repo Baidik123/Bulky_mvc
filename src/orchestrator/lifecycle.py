@@ -257,6 +257,10 @@ class TicketRunner:
             audit.record(state.run_id, ticket.key, "commit", {"sha": commit_sha}, "ok")
 
         host.publish(state.branch_name)
+        audit.record(
+            state.run_id, ticket.key, "publish", {"result": host.last_publish_result},
+            "ok" if host.last_publish_result in ("pushed", "disabled") else "error",
+        )
 
         report_path = state.run_dir / "report.md"
         write_report(
@@ -276,6 +280,7 @@ class TicketRunner:
             run_dir=state.run_dir,
             global_audit_log=self._settings.paths.audit_log,
             commit_sha=commit_sha,
+            publish_result=host.last_publish_result,
         )
         host.open_review(title=f"{ticket.key}: {ticket.fields.summary}", body=report_path.read_text(encoding="utf-8"))
         audit.record(state.run_id, ticket.key, "report", {"report_path": str(report_path)}, "ok")
@@ -338,6 +343,8 @@ class TicketRunner:
             run_dir=run_dir,
             git_identity_name=self._settings.repo.git_identity.name,
             git_identity_email=self._settings.repo.git_identity.email,
+            push_branch=self._settings.repo.push_feature_branch,
+            remote=self._settings.repo.remote,
         )
         try:
             workspace = host.prepare_workspace(route.repo_path, result.default_branch, branch)
