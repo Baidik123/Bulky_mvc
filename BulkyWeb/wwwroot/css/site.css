@@ -20,3 +20,35 @@ html {
 body {
   margin-bottom: 60px;
 }
+
+.sidebar {
+  width: 200px;
+  min-height: calc(100vh - 120px);
+  flex-shrink: 0;
+}
+
+/* Dark theme (Bootstrap 5.1 has no built-in dark mode) */
+html.dark-mode body,
+html.dark-mode .bg-white,
+html.dark-mode .navbar {
+  background-color: #212529 !important;
+  color: #e9ecef;
+}
+
+html.dark-mode .text-dark,
+html.dark-mode .nav-link,
+html.dark-mode .navbar-brand,
+html.dark-mode .text-muted {
+  color: #e9ecef !important;
+}
+
+html.dark-mode .border-bottom,
+html.dark-mode .border-end,
+html.dark-mode .border-top {
+  border-color: #495057 !important;
+}
+
+html.dark-mode .btn-outline-secondary {
+  color: #e9ecef;
+  border-color: #adb5bd;
+}
