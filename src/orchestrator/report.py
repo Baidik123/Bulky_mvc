@@ -115,7 +115,10 @@ def write_report(
         "",
         "```powershell",
         f'git -C "{repo_path}" log --oneline {detection_result.default_branch}..{branch_name}',
-        f'git -C "{repo_path}" diff {detection_result.default_branch}..{branch_name}',
+        # Three dots, not two: diffs against the merge-base rather than
+        # {default_branch}'s current tip, so commits {default_branch} has
+        # gained since this branch forked don't show up as spurious changes.
+        f'git -C "{repo_path}" diff {detection_result.default_branch}...{branch_name}',
         f'git -C "{repo_path}" checkout {branch_name}',
         "# after review, merge it yourself, e.g.:",
         f'git -C "{repo_path}" checkout {detection_result.default_branch}',

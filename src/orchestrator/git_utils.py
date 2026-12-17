@@ -153,8 +153,18 @@ def stage_all(worktree_path: Path) -> None:
     _run(["add", "-A"], cwd=worktree_path)
 
 
+def merge_base(worktree_path: Path, base_branch: str) -> str:
+    """The commit where this worktree's branch actually diverged from
+    base_branch. Diffing against this instead of base_branch directly is what
+    keeps the comparison correct after base_branch has since moved on --
+    otherwise every commit base_branch gained in the meantime shows up as a
+    (spurious, reversed) change on this branch too."""
+    return _run(["merge-base", base_branch, "HEAD"], cwd=worktree_path).stdout.strip()
+
+
 def diff_name_status(worktree_path: Path, base_branch: str) -> list[tuple[str, str]]:
-    result = _run(["diff", "--name-status", base_branch], cwd=worktree_path)
+    base = merge_base(worktree_path, base_branch)
+    result = _run(["diff", "--name-status", base], cwd=worktree_path)
     entries = []
     for line in result.stdout.splitlines():
         if not line.strip():
@@ -165,8 +175,10 @@ def diff_name_status(worktree_path: Path, base_branch: str) -> list[tuple[str, s
 
 
 def diff_text(worktree_path: Path, base_branch: str) -> str:
-    return _run(["diff", base_branch], cwd=worktree_path).stdout
+    base = merge_base(worktree_path, base_branch)
+    return _run(["diff", base], cwd=worktree_path).stdout
 
 
 def diff_stat(worktree_path: Path, base_branch: str) -> str:
-    return _run(["diff", "--stat", base_branch], cwd=worktree_path).stdout
+    base = merge_base(worktree_path, base_branch)
+    return _run(["diff", "--stat", base], cwd=worktree_path).stdout
