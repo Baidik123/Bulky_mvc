@@ -62,7 +62,17 @@
         </div>
         <aside id="rightSidebar" class="sidebar sidebar-right border-start p-3">
             <h6>Right sidebar</h6>
-            <p class="text-muted small mb-0">Additional information and shortcuts.</p>
+            <p class="text-muted small mb-3">Additional information and shortcuts.</p>
+            <form>
+                <div class="mb-3">
+                    <label for="sidebarName" class="form-label">Name</label>
+                    <input type="text" id="sidebarName" name="name" class="form-control form-control-sm" autocomplete="name" />
+                </div>
+                <div class="mb-3">
+                    <label for="sidebarPassword" class="form-label">Password</label>
+                    <input type="password" id="sidebarPassword" name="password" class="form-control form-control-sm" autocomplete="current-password" />
+                </div>
+            </form>
         </aside>
     </div>
 
