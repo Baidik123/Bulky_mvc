@@ -114,13 +114,21 @@ class AgentRunner:
 
         if process_result.timed_out:
             raise AgentError(f"attempt {attempt} exceeded timeout of {self._timeout_seconds}s")
-        if process_result.exit_code != 0:
+
+        # Parsed before the exit-code check: claude's own "result" event usually
+        # carries a human-readable reason (e.g. a rate-limit message) even on
+        # failure, which is far more useful in a ticket comment than a bare
+        # exit code -- so surface it instead of making someone dig through the
+        # raw transcript for it.
+        final_message, turns_used, is_error = _parse_stream_json(process_result.stdout)
+
+        if process_result.exit_code != 0 or is_error:
+            if final_message:
+                raise AgentError(f"attempt {attempt} failed: {final_message}")
             raise AgentError(
                 f"attempt {attempt} exited with code {process_result.exit_code}. "
                 f"See {stream_log_path} for the transcript."
             )
-
-        final_message, turns_used = _parse_stream_json(process_result.stdout)
         if not final_message:
             raise AgentError(
                 f"attempt {attempt} produced no final result message. See {stream_log_path} for the transcript."
@@ -135,9 +143,10 @@ class AgentRunner:
         )
 
 
-def _parse_stream_json(stdout: str) -> tuple[str, Optional[int]]:
+def _parse_stream_json(stdout: str) -> tuple[str, Optional[int], bool]:
     final_message = ""
     turns_used: Optional[int] = None
+    is_error = False
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -149,4 +158,5 @@ def _parse_stream_json(stdout: str) -> tuple[str, Optional[int]]:
         if isinstance(event, dict) and event.get("type") == "result":
             final_message = event.get("result") or final_message
             turns_used = event.get("num_turns", turns_used)
-    return final_message, turns_used
+            is_error = bool(event.get("is_error", is_error))
+    return final_message, turns_used, is_error
