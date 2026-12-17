@@ -27,6 +27,10 @@ body {
   flex-shrink: 0;
 }
 
+.sidebar-right.d-none {
+  display: none !important;
+}
+
 /* Dark theme (Bootstrap 5.1 has no built-in dark mode) */
 html.dark-mode body,
 html.dark-mode .bg-white,
@@ -44,6 +48,7 @@ html.dark-mode .text-muted {
 
 html.dark-mode .border-bottom,
 html.dark-mode .border-end,
+html.dark-mode .border-start,
 html.dark-mode .border-top {
   border-color: #495057 !important;
 }
